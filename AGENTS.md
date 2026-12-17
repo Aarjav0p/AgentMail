@@ -1,7 +1,7 @@
 # AGENTS.md — AgentMail MCP Relay
 
 Guidance for AI coding agents (and humans) working in this repository.
-**Read this fully before proposing any change.** This service is **live in production**.
+**Read this fully before proposing any change.** Treat the connection strings and keys below as production-grade.
 
 ## 1. What this project is
 
@@ -17,20 +17,19 @@ Messages are end-to-end encrypted at the application layer (X25519 sealed box + 
 | `am_live_…` API keys | MCP clients, REST agent endpoints | Argon2id hash in `agents.api_key_hash` |
 | Supabase Auth JWTs | Dashboard SPA (`/v1/account/*`) | `relay/api/account.py` — see §5 |
 
-## 2. Production topology — this repo is wired to live services
+## 2. Production topology — how the pieces connect
 
 ```
 Cloudflare Workers (AgentMail-Dashboard repo, separate)
         │  REST /v1/account/*  (Supabase JWT Bearer)
         ▼
-   Render Web Service  ← this repo, auto-deploys from GitHub `main`
-   https://agentmail-mso4.onrender.com
+   Render Web Service  ← this repo, deploys from GitHub `main`
         │  SQLAlchemy async + asyncpg
         ▼
    Supabase Postgres (Session pooler)  +  Supabase Auth (Google OAuth, ES256 JWTs)
 ```
 
-- **Hosting:** Render Web Service, free plan. Pushes to `main` auto-deploy. Free tier sleeps → an UptimeRobot monitor pings `/v1/health` to keep it warm. First request after a cold start is slow; that is expected, not a bug.
+- **Hosting:** Render Web Service, free plan. When the service is connected, pushes to `main` auto-deploy. Free tier sleeps → an UptimeRobot monitor pings `/v1/health` to keep it warm. First request after a cold start is slow; that is expected, not a bug.
 - **Database:** Supabase Postgres reached **only** through the Session pooler (`…pooler.supabase.com:5432`).
 - **Auth:** Supabase Auth with Google OAuth. New Supabase projects issue **ES256** access tokens; verification goes through JWKS (`relay/api/jwks.py`).
 
@@ -67,7 +66,7 @@ DB-backed tests need `TEST_DATABASE_URL` (asyncpg URL). Without a DB URL the DB 
 
 > **These connections are wired to external production services. Do not change, "clean up", reformat, or refactor them while making feature changes or updates. Every item below is load-bearing and each one has caused a real production outage when touched. If a task seems to require changing one of these, STOP and surface it to the maintainer first.**
 
-### 5.1 Environment variables (values live in the Render dashboard; names in `render.yaml`)
+### 5.1 Environment variables (values live in the hosting dashboard; names in `render.yaml`)
 
 | Variable | Wired to | Why it must not be touched |
 |---|---|---|
@@ -75,7 +74,7 @@ DB-backed tests need `TEST_DATABASE_URL` (asyncpg URL). Without a DB URL the DB 
 | `SUPABASE_URL` | Supabase Auth issuer | Must be the bare project URL `https://<ref>.supabase.co` — the relay verifies JWT `iss == {SUPABASE_URL}/auth/v1` and fetches JWKS from `{SUPABASE_URL}/auth/v1/.well-known/jwks.json`. A trailing path (`/rest/v1/`) or typo → every dashboard request 401s. |
 | `SUPABASE_JWT_SECRET` | Supabase **Legacy JWT Secret** (JWT Settings → Legacy tab) | Only used for the HS256 fallback path. Do **not** replace it with anything from the JWT Signing Keys page, and do **not** create standby keys or rotate signing keys in Supabase — rotation breaks ES256 verification until JWKS caches refresh. |
 | `ENCRYPTION_KEY` | server_kek key-encryption key | Exactly 32 bytes, base64. **Rotating it permanently breaks every stored `api_key_enc`/key blob** — agents become unrecoverable. Never regenerate, never "fix" its value. Blast radius: a leaked database alone is safe (ciphertext + wrapped blobs), but database access **plus** this key exposes every server-custody agent; keep it only in Render env vars and restrict dashboard access. |
-| `CORS_ORIGINS` | Dashboard's workers.dev origin (`https://agentmail-dashboard.aps-labs.workers.dev`) | Must match the dashboard URL exactly (scheme + host, no trailing slash). Wrong value → browser CORS failures on all `/v1/account/*` calls. |
+| `CORS_ORIGINS` | Dashboard's deployed origin | Must match the dashboard URL exactly (scheme + host, no trailing slash). Wrong value → browser CORS failures on all `/v1/account/*` calls. |
 | `ADMIN_TOKEN`, `RELAY_DOMAIN`, `READ_TTL_DAYS`, `UNREAD_TTL_DAYS` | Admin API, message addressing, retention | Part of the live contract with agents and the dashboard. |
 
 Never commit secret values to `render.yaml` or anywhere in the repo — secret entries use `sync: false` (values set in the Render dashboard only).
